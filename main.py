@@ -68,8 +68,11 @@ def require_key(api_key: str | None, authorization: str | None) -> None:
         presented = authorization[7:].strip()
     if not presented:
         raise HTTPException(401, "Missing credentials. Send an `api-key` header.")
+    # Compare as bytes: compare_digest raises TypeError on non-ASCII str, and a
+    # client sending a non-ASCII key deserves a 401, not a 500.
+    offered = presented.encode("utf-8")
     # compare_digest against every key so a wrong key costs the same as a right one
-    if not any(secrets.compare_digest(presented, known) for known in config.API_KEYS):
+    if not any(secrets.compare_digest(offered, known.encode("utf-8")) for known in config.API_KEYS):
         raise HTTPException(401, "Invalid credentials.")
 
 

@@ -32,6 +32,15 @@ format is not OpenAI's, so pointing that dialog at LM Studio or vLLM just return
 uv sync
 ```
 
+Without `uv`, install the dependencies directly — `pip install -e .` will not
+work, since this is an application, not a package (`[tool.uv] package = false`,
+no build backend):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install "fastapi>=0.115" "uvicorn[standard]>=0.32" "httpx>=0.27" "python-dotenv>=1.0"
+```
+
 ```bash
 cp .env.example .env
 ```
@@ -57,6 +66,12 @@ so if your callers type the real model id it already works.
 
 ```bash
 uv run uvicorn main:app --host 127.0.0.1 --port 9000
+```
+
+Or, from a plain venv — `main.py` reads `HOST`/`PORT` from `.env` itself:
+
+```bash
+.venv/bin/python main.py
 ```
 
 Or use the helper, which generates a key on first run and can start the tunnel
