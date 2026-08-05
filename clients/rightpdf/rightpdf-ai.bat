@@ -9,14 +9,19 @@ setlocal
 cd /d "%~dp0"
 title rightpdf-ai
 
-if not exist config.bat (
+rem Everything below addresses files through %~dp0 rather than by bare name.
+rem Hardened machines set NoDefaultCurrentDirectoryInExePath=1, which stops cmd
+rem searching the current directory, so `call config.bat` fails with "not
+rem recognized as an internal or external command" even right after cd'ing here,
+rem and every setting silently reads back empty.
+if not exist "%~dp0config.bat" (
     echo config.bat not found.
     echo Copy config.example.bat to config.bat and edit it, then run this again.
     echo.
     pause
     exit /b 1
 )
-call config.bat
+call "%~dp0config.bat"
 
 if "%SHIM_TARGET%"=="" (
     echo SHIM_TARGET is empty in config.bat.
@@ -26,9 +31,13 @@ if "%SHIM_TARGET%"=="" (
     exit /b 1
 )
 if "%PROXY_PORT%"=="" set "PROXY_PORT=8080"
+rem Quote the echoed path: cmd expands variables while parsing the whole
+rem parenthesised block, so the ")" in "Program Files (x86)" would close the
+rem block early and leave the rest of the path as a stray command. Quotes are
+rem honoured by that parser; without them this breaks even when the file exists.
 if not exist "%RIGHTPDF_EXE%" (
     echo RIGHTPDF_EXE does not exist:
-    echo   %RIGHTPDF_EXE%
+    echo   "%RIGHTPDF_EXE%"
     echo Fix the path in config.bat.
     echo.
     pause
@@ -73,7 +82,7 @@ start "" "%RIGHTPDF_EXE%"
 
 echo Starting mitmproxy. Close this window to stop the redirect.
 echo.
-python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s rightpdf_rewrite.py --ssl-insecure %MITM_OPTS%
+python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure %MITM_OPTS%
 
 echo.
 echo mitmproxy exited.
