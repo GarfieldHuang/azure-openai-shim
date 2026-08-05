@@ -1,19 +1,21 @@
 @echo off
 rem One-click launcher: start Right PDF Pro with its AI Assistant pointed at
-rem the shim. ASCII only - cmd.exe reads batch files in the OEM code page.
+rem the shim.
 rem
-rem Right PDF is launched detached; mitmproxy then runs in THIS window, so
-rem closing this window is how you stop the redirect. See README.md.
+rem Re-runnable. The redirector lives in its own window (proxy.bat), so closing
+rem Right PDF and running this again just reopens it against the proxy that is
+rem already up. Stop redirecting by closing the rightpdf-proxy window.
+rem
+rem ASCII only - cmd.exe reads batch files in the OEM code page.
+rem Paths go through %~dp0: hardened machines set
+rem NoDefaultCurrentDirectoryInExePath=1, and then cmd cannot find a file by
+rem bare name even in the directory it just cd'd into - `call config.bat` fails
+rem and every setting reads back empty.
 
 setlocal
 cd /d "%~dp0"
 title rightpdf-ai
 
-rem Everything below addresses files through %~dp0 rather than by bare name.
-rem Hardened machines set NoDefaultCurrentDirectoryInExePath=1, which stops cmd
-rem searching the current directory, so `call config.bat` fails with "not
-rem recognized as an internal or external command" even right after cd'ing here,
-rem and every setting silently reads back empty.
 if not exist "%~dp0config.bat" (
     echo config.bat not found.
     echo Copy config.example.bat to config.bat and edit it, then run this again.
@@ -31,6 +33,7 @@ if "%SHIM_TARGET%"=="" (
     exit /b 1
 )
 if "%PROXY_PORT%"=="" set "PROXY_PORT=8080"
+
 rem Quote the echoed path: cmd expands variables while parsing the whole
 rem parenthesised block, so the ")" in "Program Files (x86)" would close the
 rem block early and leave the rest of the path as a stray command. Quotes are
@@ -64,26 +67,50 @@ if errorlevel 1 (
     )
 )
 
+echo.
+echo   shim      %SHIM_TARGET%
+echo   endpoint  https://proxy.openai.azure.com/   ^<- type this into Right PDF
+echo.
+
+call :port_open
+if not errorlevel 1 goto :ready
+echo   proxy     starting on 127.0.0.1:%PROXY_PORT%
+start "" /min "%~dp0proxy.bat"
+
+set "WAITED=0"
+:wait
+call :port_open
+if not errorlevel 1 goto :ready
+set /a WAITED+=1
+if %WAITED% GEQ 40 goto :proxy_failed
+ping -n 2 127.0.0.1 >nul
+goto :wait
+
+:ready
+echo   proxy     up on 127.0.0.1:%PROXY_PORT%
+echo.
+
 rem Only this process tree sees the proxy setting, so nothing else on the
-rem machine is affected.
+rem machine is redirected. Right PDF inherits it from here, which is why
+rem opening Right PDF from the Start menu will not work - run this instead.
 set "HTTPS_PROXY=http://127.0.0.1:%PROXY_PORT%"
 set "HTTP_PROXY=http://127.0.0.1:%PROXY_PORT%"
 
-set "MITM_OPTS=--set shim_target=%SHIM_TARGET% --set connection_strategy=lazy --set flow_detail=1"
-if not "%UPSTREAM_PROXY%"=="" set "MITM_OPTS=%MITM_OPTS% --mode upstream:%UPSTREAM_PROXY%"
-
-echo.
-echo   shim      %SHIM_TARGET%
-echo   proxy     127.0.0.1:%PROXY_PORT%
-echo   endpoint  https://proxy.openai.azure.com/   ^<- type this into Right PDF
-echo.
 echo Starting Right PDF...
 start "" "%RIGHTPDF_EXE%"
-
-echo Starting mitmproxy. Close this window to stop the redirect.
 echo.
-python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure %MITM_OPTS%
+echo Done. Close the rightpdf-proxy window when you are finished.
+exit /b 0
 
+:proxy_failed
 echo.
-echo mitmproxy exited.
+echo The proxy never came up on 127.0.0.1:%PROXY_PORT%.
+echo Check the rightpdf-proxy window for the error.
+echo.
 pause
+exit /b 1
+
+rem Returns errorlevel 0 when something is listening on PROXY_PORT.
+:port_open
+python -c "import socket,sys; sys.exit(0 if socket.socket().connect_ex(('127.0.0.1',%PROXY_PORT%))==0 else 1)"
+exit /b %errorlevel%
