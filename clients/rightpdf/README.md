@@ -81,8 +81,14 @@ notepad config.bat
 rightpdf-ai.bat
 ```
 
-它會開 Right PDF，然後在同一個視窗跑 mitmproxy。**關掉那個視窗就是關掉轉送。**
-`HTTPS_PROXY` 只設在這個 process tree 裡，不會影響機器上其他程式。
+它會拉起兩個東西：一個最小化的 `rightpdf-proxy` 視窗（mitmproxy），以及 Right PDF
+本身。`HTTPS_PROXY` 只設在這個 process tree 裡，Right PDF 從這裡繼承，不會影響機器上
+其他程式。
+
+- **結束轉送** = 關掉 `rightpdf-proxy` 視窗。
+- **不小心關掉 Right PDF** = 再跑一次 `rightpdf-ai.bat` 就好，它偵測到 proxy 還在就
+  直接重用，只重開 Right PDF。
+- **不要從開始選單開 Right PDF** —— 那樣不會帶到 `HTTPS_PROXY`，AI 功能會連線失敗。
 
 ### 4. Right PDF 內的設定（只需做一次）
 
@@ -125,8 +131,12 @@ api-key: <金鑰>
 **回 404 而且不是 shim 回的** — tunnel 網址過期了。Cloudflare quick tunnel 每次重啟
 就換網址，更新 config.bat 的 `SHIM_TARGET`。
 
-**AI 功能整個沒反應** — 確認 `rightpdf-ai.bat` 那個視窗還開著。從開始選單直接開
-Right PDF 是不會帶 `HTTPS_PROXY` 的。
+**AI 功能整個沒反應** — 確認 `rightpdf-proxy` 視窗還開著，而且 Right PDF 是用
+`rightpdf-ai.bat` 開的。從開始選單直接開不會帶 `HTTPS_PROXY`。
+
+**上游是 reasoning model，摘要回來是空的** — reasoning tokens 把 `max_tokens` 吃光了。
+根目錄 README 疑難排解那條有說明；Right PDF 沒有調整 `max_tokens` 的介面，要處理的話
+在 shim 端補一個下限比較實際。
 
 ## 版本
 
