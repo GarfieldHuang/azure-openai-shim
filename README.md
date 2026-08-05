@@ -74,6 +74,21 @@ Or, from a plain venv — `main.py` reads `HOST`/`PORT` from `.env` itself:
 .venv/bin/python main.py
 ```
 
+To bring up the shim **and** a Cloudflare quick tunnel in one go:
+
+```bash
+./start.sh
+```
+
+It prints the endpoint and key, and restarts anything already running rather
+than stacking duplicates. That matters more than it sounds: a second shim just
+dies on `address already in use`, but every extra `cloudflared` opens another
+tunnel on its own URL, so a naive `nohup a & nohup b &` quietly leaves you with
+one shim and a pile of tunnels.
+
+Restarting means a new `trycloudflare.com` URL each run — the trade for never
+serving a stale `.env`. Change `restart_policy()` if you'd rather reuse.
+
 Or use the helper, which generates a key on first run and can start the tunnel
 for you:
 
@@ -172,7 +187,10 @@ should be just the origin.
 id LM Studio doesn't have. Check `GET /openai/models` and fix `DEPLOYMENT_MAP`.
 
 **Empty reply from a reasoning model** — `max_tokens` was consumed by reasoning
-tokens. Raise it; the visible content comes after the reasoning.
+tokens. Raise it; the visible content comes after the reasoning. Reasoning
+budgets vary run to run, so a limit that sometimes works will fail
+intermittently — check `usage.completion_tokens_details.reasoning_tokens` and
+leave real headroom above it (1500+ for a 30B-class reasoning model).
 
 **Client hangs on streaming** — some corporate proxies buffer SSE. The shim sets
 `X-Accel-Buffering: no`, but a proxy in between may ignore it.
