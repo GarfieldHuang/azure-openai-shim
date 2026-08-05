@@ -81,8 +81,17 @@ start_tunnel() {
 start_shim
 start_tunnel
 
+url=$(tunnel_url)
+
 echo
-echo "endpoint  $(tunnel_url)"
+echo "endpoint  $url"
 echo "api key   $(grep -E '^API_KEYS=' .env | cut -d= -f2 | cut -d, -f1)"
 curl -s --max-time 10 "http://127.0.0.1:$PORT/health"
 echo
+
+# Right PDF cannot take this URL directly — it insists on an *.openai.azure.com
+# endpoint — so it runs a redirector that needs the bare host. See
+# clients/rightpdf/README.md.
+echo
+echo "For a Right PDF client, put this line in clients/rightpdf/config.bat:"
+echo "  set \"SHIM_TARGET=${url#https://}\""

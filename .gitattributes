@@ -1,0 +1,10 @@
+# The repo now spans two machines: the shim runs on a POSIX host, the Right PDF
+# redirector on Windows. Pin line endings per file type so a checkout on either
+# side stays runnable — a CRLF shebang breaks start.sh, and cmd.exe is unreliable
+# with LF-only batch files.
+* text=auto
+
+*.sh   text eol=lf
+*.py   text eol=lf
+*.bat  text eol=crlf
+*.ps1  text eol=crlf

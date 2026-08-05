@@ -1,4 +1,5 @@
 .env
+clients/rightpdf/config.bat
 .venv/
 __pycache__/
 *.py[cod]

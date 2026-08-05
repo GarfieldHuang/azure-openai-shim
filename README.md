@@ -25,6 +25,8 @@ format is not OpenAI's, so pointing that dialog at LM Studio or vLLM just return
   whole point is putting this behind a public tunnel.
 - Also serves plain `/v1/*` for clients that speak vanilla OpenAI, so one tunnel
   covers both dialects.
+- Ships a one-command redirector for clients that reject any endpoint whose
+  hostname is not Azure's — see [`clients/`](clients/).
 
 ## Setup
 
@@ -150,6 +152,20 @@ For an app's **Azure OpenAI** section:
 
 Leave the endpoint as the bare origin. The client appends
 `/openai/deployments/...` itself.
+
+### Clients that refuse a non-Azure hostname
+
+Some clients validate the endpoint's hostname and reject anything that is not
+`*.openai.azure.com`, so no tunnel URL can be typed in at all. The fix is a
+local redirector on the client machine: you enter a fake but well-formed Azure
+hostname, and it rewrites the destination to this shim.
+
+| Client | Setup |
+| --- | --- |
+| Right PDF Pro (ZEON) | [`clients/rightpdf/`](clients/rightpdf/) |
+
+The client machine does not need to be the machine running the shim — only the
+tunnel URL travels between them.
 
 ## Routes
 
