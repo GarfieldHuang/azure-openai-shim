@@ -69,7 +69,7 @@ if errorlevel 1 (
 
 echo.
 echo   shim      %SHIM_TARGET%
-echo   endpoint  https://proxy.openai.azure.com/   ^<- type this into Right PDF
+echo   endpoint  https://rightpdf-shim.openai.azure.com/  ^<- type this into Right PDF
 echo.
 
 call :port_open

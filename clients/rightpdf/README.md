@@ -96,14 +96,32 @@ rightpdf-ai.bat
 
 | 欄位 | 值 |
 | --- | --- |
-| 端點 / Endpoint | `https://proxy.openai.azure.com/` ← 假的，主機名隨便取，**結尾斜線不能少** |
+| 端點 / Endpoint | `https://rightpdf-shim.openai.azure.com/` ←**結尾斜線不能少** |
 | 金鑰 / API key | shim 的 `API_KEYS` 其中一個 |
 | 聊天部署名稱 | `DEPLOYMENT_MAP` 裡的鍵，或直接寫真實 model id |
 | 內嵌部署名稱 | 你的 embedding model |
 | Azure RBAC | **不要勾** —— 勾了會去打 `login.windows.net` |
 
 按測試。mitmproxy 視窗應該會出現一行
-`rightpdf: proxy.openai.azure.com -> <你的 shim>`。
+`rightpdf: rightpdf-shim.openai.azure.com -> <你的 shim>`。
+
+### 主機名不要亂取
+
+前綴標籤雖然不影響驗證，但**要挑一個真的不存在的**。`proxy.openai.azure.com` 看起來
+像是隨便編的，實際上是微軟真實的 Azure API Management 閘道（日本東部）。
+
+差別在失敗時的行為：只要 Right PDF 不是從 `rightpdf-ai.bat` 開的（例如從開始選單開），
+它就沒有 `HTTPS_PROXY`，會直接照 DNS 連出去 —— 網址若指向真實主機，你的 `api-key` 和
+送出去的內容就到了第三方手上。用 NXDOMAIN 的名字則是直接解析失敗，**fail closed**。
+
+換名字前先確認：
+
+```cmd
+nslookup <你要用的名字>.openai.azure.com
+```
+
+查不到才用。改名字不需要動任何設定檔，addon 是比對 `.openai.azure.com` 後綴，
+前面填什麼都會被轉走。
 
 ## Right PDF 實際會送出的請求
 
