@@ -41,6 +41,15 @@ DEFAULT_MODEL: str = os.getenv("DEFAULT_MODEL", "")
 
 # --- Server ----------------------------------------------------------------
 
+# A client that does not stream sends nothing while the model works, and
+# intermediaries read that silence as a dead connection — corporate proxies
+# commonly cut it at 60s. Past KEEPALIVE_AFTER seconds the shim starts the
+# response and emits a whitespace byte every KEEPALIVE_INTERVAL until the real
+# body is ready. Set KEEPALIVE_AFTER=0 to switch the behaviour off.
+
+KEEPALIVE_AFTER: float = float(os.getenv("KEEPALIVE_AFTER", "10"))
+KEEPALIVE_INTERVAL: float = float(os.getenv("KEEPALIVE_INTERVAL", "15"))
+
 HOST: str = os.getenv("HOST", "127.0.0.1")
 PORT: int = int(os.getenv("PORT", "9000"))
 LOG_BODIES: bool = os.getenv("LOG_BODIES", "").lower() in {"1", "true", "yes"}

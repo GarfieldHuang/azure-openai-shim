@@ -7,6 +7,7 @@ as if it were an Azure OpenAI resource.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -88,14 +89,7 @@ async def forward(request: Request, path: str, body: dict[str, Any]):
         log.info("-> %s %s", path, json.dumps(body, ensure_ascii=False)[:2000])
 
     if not stream:
-        try:
-            upstream = await client.post(path, json=body)
-        except httpx.RequestError as exc:
-            return upstream_unreachable(exc)
-        return JSONResponse(
-            content=safe_json(upstream),
-            status_code=upstream.status_code,
-        )
+        return await forward_buffered(client, path, body)
 
     req = client.build_request("POST", path, json=body)
     try:
@@ -116,6 +110,72 @@ async def forward(request: Request, path: str, body: dict[str, Any]):
         media_type=upstream.headers.get("content-type", "text/event-stream"),
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def forward_buffered(client: httpx.AsyncClient, path: str, body: dict[str, Any]):
+    """POST and return the whole reply, holding the connection open meanwhile.
+
+    A non-streaming request sends nothing at all while the model generates, and
+    intermediaries count that silence. Corporate proxies in particular tend to
+    cut a connection after ~60s of no data and hand the caller a 504 — which
+    puts a hard ceiling on generation time for clients that do not stream, and
+    the client cannot tell that apart from a real failure.
+
+    So once a reply looks slow, start the response and dribble whitespace until
+    the body is ready. JSON ignores leading whitespace, so the caller parses the
+    result normally; the bytes exist only to keep the connection from going
+    idle. Nothing is sent for the first KEEPALIVE_AFTER seconds, which keeps the
+    upstream status code intact for everything that answers promptly — errors
+    almost always do.
+    """
+    post = asyncio.ensure_future(client.post(path, json=body))
+
+    if config.KEEPALIVE_AFTER > 0:
+        await asyncio.wait({post}, timeout=config.KEEPALIVE_AFTER)
+        if not post.done():
+            log.info("slow reply, holding the connection open with keepalive bytes")
+            return StreamingResponse(
+                keepalive_then_body(post),
+                media_type="application/json",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
+
+    try:
+        upstream = await post
+    except httpx.RequestError as exc:
+        return upstream_unreachable(exc)
+    return JSONResponse(content=safe_json(upstream), status_code=upstream.status_code)
+
+
+async def keepalive_then_body(post: "asyncio.Future[httpx.Response]") -> AsyncIterator[bytes]:
+    """Emit whitespace every KEEPALIVE_INTERVAL seconds, then the real JSON.
+
+    The status line is already 200 by the time this runs, so an upstream error
+    that surfaces late is reported in the body rather than the status. Callers
+    read the `error` object; the alternative is the 504 this exists to avoid.
+    """
+    while True:
+        await asyncio.wait({post}, timeout=config.KEEPALIVE_INTERVAL)
+        if post.done():
+            break
+        yield b" "
+
+    try:
+        upstream = post.result()
+    except httpx.RequestError as exc:
+        log.error("upstream unreachable: %s", exc)
+        yield json.dumps(
+            {
+                "error": {
+                    "message": f"Cannot reach upstream at {config.UPSTREAM_BASE_URL}: {exc}",
+                    "type": "upstream_unreachable",
+                    "code": "502",
+                }
+            }
+        ).encode()
+        return
+
+    yield json.dumps(safe_json(upstream), ensure_ascii=False).encode()
 
 
 def safe_json(response: httpx.Response) -> Any:
