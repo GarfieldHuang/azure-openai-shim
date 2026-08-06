@@ -30,17 +30,46 @@ test al, al ; je -> Bad endpoint
 
 這個檢查在**送出請求時**也會跑，不只是存設定的時候，所以沒有「只改 UI」的繞法。
 
-## 為什麼這招會通
+## 憑證：一定要裝
 
-同一個外掛用 libcurl + OpenSSL，但編進去的 `OPENSSLDIR` 是 `C:/Windows/libressl/ssl`
-—— 那個目錄不存在，整包也沒有內建 CA bundle，這個 libcurl build 甚至沒有
-`CURL_CA_BUNDLE` 支援。沒有任何 CA 來源卻連得上，代表它設了
-`CURLOPT_SSL_VERIFYPEER=0`。
+外掛透過 `bin\libcurl.dll` 連線，而那個 libcurl 的匯入表裡只有 `CRYPT32.dll` 和
+`bcrypt.dll`，沒有 `libcrypto-3.dll` / `libssl-3.dll` —— 也就是 **TLS 走 schannel
+（Windows 內建），信任根來自 Windows 憑證存放區**。憑證驗證是開著的。
 
-所以 mitmproxy 自簽的憑證會被直接接受，**不需要安裝任何憑證**。
+（`bin` 底下確實有 OpenSSL，`libcrypto-3.dll` 裡也有 `OPENSSLDIR:
+"C:/Windows/libressl/ssl"` 這種看起來像壞掉的路徑，但那是 Right PDF 其他功能用的，
+跟 curl 的信任來源無關。別被它誤導。）
 
-（順帶一提：這也表示這個外掛在任何網路上都可能被中間人讀走 API key 和你送出去的
-PDF 內容。內部使用沒差，但值得知道。）
+所以 mitmproxy 的自簽 CA 必須加進存放區，否則 handshake 會被拒：
+
+```
+Client TLS handshake failed. The client does not trust the proxy's certificate
+for <你的假網址> (tlsv1 alert unknown ca)
+```
+
+使用者層級即可，**不需要系統管理員權限**：
+
+```cmd
+certutil -user -addstore Root "%USERPROFILE%\.mitmproxy\mitmproxy-ca-cert.cer"
+```
+
+憑證檔在 mitmproxy 第一次執行時自動產生。移除：
+
+```cmd
+certutil -user -delstore Root mitmproxy
+```
+
+**代價**：裝上去之後，任何以你身分執行的程式都會信任這張 CA 簽發的憑證，而它的私鑰
+就放在 `%USERPROFILE%\.mitmproxy\mitmproxy-ca.pem`，沒有額外保護。讀得到那個檔案的
+人就能對你這個帳號的 TLS 做中間人。不用了就記得移除。
+
+驗證裝好了沒（`curl` 在 Windows 上同樣走 schannel，所以是很好的代理測試）：
+
+```cmd
+curl --ssl-no-revoke -x http://127.0.0.1:8080 https://rightpdf-shim.openai.azure.com/health
+```
+
+**不加** `-k` 而且有回應，就代表信任鏈成立了。
 
 ## 運作方式
 
@@ -75,7 +104,18 @@ notepad config.bat
 需要 Python 3.11+；mitmproxy 會在第一次執行時自動 `pip install --user`，不需要
 系統管理員權限。
 
-### 3. 一鍵啟動
+### 3. 裝 CA 憑證
+
+先跑一次 `rightpdf-ai.bat` 讓 mitmproxy 產生憑證，然後：
+
+```cmd
+certutil -user -addstore Root "%USERPROFILE%\.mitmproxy\mitmproxy-ca-cert.cer"
+```
+
+細節和代價見上面「憑證：一定要裝」。**跳過這步的話後面一定會失敗**，而且 Right PDF
+只會說「網路錯誤或錯誤的端點設定」，看不出真正原因。
+
+### 4. 一鍵啟動
 
 ```cmd
 rightpdf-ai.bat
@@ -90,7 +130,7 @@ rightpdf-ai.bat
   直接重用，只重開 Right PDF。
 - **不要從開始選單開 Right PDF** —— 那樣不會帶到 `HTTPS_PROXY`，AI 功能會連線失敗。
 
-### 4. Right PDF 內的設定（只需做一次）
+### 5. Right PDF 內的設定（只需做一次）
 
 偏好設定 → Generative AI → **Microsoft Azure OpenAI**：
 
@@ -140,8 +180,12 @@ api-key: <金鑰>
 **還是跳 `Bad endpoint setting.`** — 結尾的斜線掉了，或前面不是 `https://`。這個檢查
 發生在 Right PDF 內部，跟 mitmproxy 沒關係。
 
-**`Network error, please check your network settings.`** — mitmproxy 沒在跑，或
-`PROXY_PORT` 和 config.bat 對不上。
+**`網路錯誤或錯誤的端點設定。`（Network error or bad endpoint setting）** — 端點格式是
+過的，掛在連線階段。最常見是 CA 憑證沒裝：去看 mitmproxy 視窗，如果有
+`Client TLS handshake failed ... (tlsv1 alert unknown ca)`，就是它。其次是 mitmproxy
+沒在跑，或 `PROXY_PORT` 和 config.bat 對不上。
+
+注意這跟 `Bad endpoint setting.` 是**不同**的訊息 —— 後者才是主機名格式不合。
 
 **mitmproxy 有看到請求，但回 502** — mitmproxy 連不到 tunnel。如果對外要走公司 proxy，
 在 config.bat 填 `UPSTREAM_PROXY`。

@@ -67,6 +67,23 @@ if errorlevel 1 (
     )
 )
 
+rem Right PDF's libcurl links schannel, so it validates the proxy's certificate
+rem against the Windows store and a missing CA surfaces only as "network error
+rem or bad endpoint setting" - worth naming before that costs anyone an hour.
+rem Installing a root CA is the user's call, so only warn.
+rem Compare numerically: certutil reports failure as a negative HRESULT, and
+rem `if errorlevel 1` means ">= 1", so it would never fire on -2146893807.
+certutil -user -verifystore Root mitmproxy >nul 2>&1
+if not "%errorlevel%"=="0" (
+    echo   WARNING   mitmproxy's CA is not in your certificate store.
+    echo             Right PDF will refuse the connection. Install it with:
+    echo.
+    echo               certutil -user -addstore Root "%%USERPROFILE%%\.mitmproxy\mitmproxy-ca-cert.cer"
+    echo.
+    echo             The cert appears after mitmproxy has run once. See README.md.
+    echo.
+)
+
 echo.
 echo   shim      %SHIM_TARGET%
 echo   endpoint  https://rightpdf-shim.openai.azure.com/  ^<- type this into Right PDF
