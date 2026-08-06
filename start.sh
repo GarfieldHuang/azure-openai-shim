@@ -8,6 +8,11 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
+KEEP_TUNNEL=0
+if [ "${1:-}" = "--keep-tunnel" ]; then
+  KEEP_TUNNEL=1
+fi
+
 PORT="$(grep -E '^PORT=' .env 2>/dev/null | cut -d= -f2)"
 PORT="${PORT:-9000}"
 SHIM_LOG=/tmp/shim.log
@@ -36,6 +41,12 @@ tunnel_url() {
 # disposable anyway.
 restart_policy() {
   local name="$1" pid="$2"
+  # --keep-tunnel narrows the restart to the shim. Picking up a code change or
+  # an edited .env only needs the shim to come back, and leaving cloudflared
+  # alone keeps the URL — which every client has hardcoded somewhere.
+  if [ "$name" = tunnel ] && [ "$KEEP_TUNNEL" = 1 ]; then
+    return 1
+  fi
   return 0
 }
 
