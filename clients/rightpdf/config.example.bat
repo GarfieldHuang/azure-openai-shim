@@ -19,6 +19,10 @@ rem settings dialog, which keeps it out of this plaintext file. Fill it in only
 rem if you would rather the key live here than in Right PDF.
 set "UPSTREAM_API_KEY="
 
+rem Or keep the key in its own file, first line only. A relative path resolves
+rem next to this config file. Used only when UPSTREAM_API_KEY above is empty.
+set "UPSTREAM_API_KEY_FILE="
+
 rem --- Model names ------------------------------------------------------------
 rem Optional. Maps the deployment name you type in Right PDF onto the real
 rem model id. Leave blank and whatever you type is sent through unchanged, so

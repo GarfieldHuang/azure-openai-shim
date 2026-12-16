@@ -31,6 +31,10 @@ if "%UPSTREAM_URL%"=="" (
 if "%PROXY_PORT%"=="" set "PROXY_PORT=8080"
 if "%UPSTREAM_DIALECT%"=="" set "UPSTREAM_DIALECT=openai"
 
+rem A key kept in its own file stays out of config.bat, which is the file people
+rem copy around and paste into tickets.
+if "%UPSTREAM_API_KEY%"=="" if not "%UPSTREAM_API_KEY_FILE%"=="" call :read_key_file
+
 rem The addon reads UPSTREAM_URL, UPSTREAM_DIALECT, UPSTREAM_API_KEY and
 rem MODEL_MAP straight from the environment, which config.bat has just set.
 rem Passing them as --set instead would mean quoting a URL and a JSON object
@@ -48,3 +52,20 @@ python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT
 echo.
 echo mitmproxy exited.
 pause
+exit /b %errorlevel%
+
+rem Read the first line of UPSTREAM_API_KEY_FILE into UPSTREAM_API_KEY. A
+rem relative path resolves next to this script rather than the current
+rem directory, which is not searched on a hardened machine anyway.
+:read_key_file
+set "KEY_PATH=%UPSTREAM_API_KEY_FILE%"
+if not exist "%KEY_PATH%" set "KEY_PATH=%~dp0%UPSTREAM_API_KEY_FILE%"
+if not exist "%KEY_PATH%" (
+    echo   WARNING   key file not found:
+    echo             "%UPSTREAM_API_KEY_FILE%"
+    echo             Falling back to the key typed into Right PDF.
+    exit /b 0
+)
+set /p UPSTREAM_API_KEY=<"%KEY_PATH%"
+if "%UPSTREAM_API_KEY%"=="" echo   WARNING   key file is empty: "%KEY_PATH%"
+exit /b 0
