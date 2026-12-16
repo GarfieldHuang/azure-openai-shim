@@ -1,6 +1,6 @@
 @echo off
 rem One-click launcher: start Right PDF Pro with its AI Assistant pointed at
-rem the shim.
+rem your own model server. Double-clicking this is the whole procedure.
 rem
 rem Re-runnable. The redirector lives in its own window (proxy.bat), so closing
 rem Right PDF and running this again just reopens it against the proxy that is
@@ -40,50 +40,18 @@ rem parenthesised block, so the ")" in "Program Files (x86)" would close the
 rem block early and leave the rest of the path as a stray command. Quotes are
 rem honoured by that parser; without them this breaks even when the file exists.
 if not exist "%RIGHTPDF_EXE%" (
-    echo RIGHTPDF_EXE does not exist:
+    echo Right PDF was not found at:
     echo   "%RIGHTPDF_EXE%"
-    echo Fix the path in config.bat.
+    echo Fix RIGHTPDF_EXE in config.bat.
     echo.
     pause
     exit /b 1
 )
 
-where python >nul 2>&1
-if errorlevel 1 (
-    echo python is not on PATH. Install Python 3.11+ and try again.
-    echo.
-    pause
-    exit /b 1
-)
-
-python -c "import mitmproxy" >nul 2>&1
-if errorlevel 1 (
-    echo Installing mitmproxy into your user site-packages...
-    python -m pip install --user --quiet mitmproxy
-    if errorlevel 1 (
-        echo pip install failed.
-        echo.
-        pause
-        exit /b 1
-    )
-)
-
-rem Right PDF's libcurl links schannel, so it validates the proxy's certificate
-rem against the Windows store and a missing CA surfaces only as "network error
-rem or bad endpoint setting" - worth naming before that costs anyone an hour.
-rem Installing a root CA is the user's call, so only warn.
-rem Compare numerically: certutil reports failure as a negative HRESULT, and
-rem `if errorlevel 1` means ">= 1", so it would never fire on -2146893807.
-certutil -user -verifystore Root mitmproxy >nul 2>&1
-if not "%errorlevel%"=="0" (
-    echo   WARNING   mitmproxy's CA is not in your certificate store.
-    echo             Right PDF will refuse the connection. Install it with:
-    echo.
-    echo               certutil -user -addstore Root "%%USERPROFILE%%\.mitmproxy\mitmproxy-ca-cert.cer"
-    echo.
-    echo             The cert appears after mitmproxy has run once. See README.md.
-    echo.
-)
+rem The bundled mitmdump.exe carries its own Python. Only fall back to a system
+rem Python, and only then need pip, when it is absent.
+if not exist "%~dp0mitmproxy\mitmdump.exe" call :need_python
+if errorlevel 1 exit /b 1
 
 echo.
 echo   upstream  %UPSTREAM_URL%  (%UPSTREAM_DIALECT%)
@@ -106,7 +74,11 @@ goto :wait
 
 :ready
 echo   proxy     up on 127.0.0.1:%PROXY_PORT%
-echo.
+
+rem Only now is the certificate guaranteed to exist: mitmproxy writes it on its
+rem first start. Checking earlier would report it missing on a fresh machine and
+rem send people off to install a file that is not there yet.
+call :check_ca
 
 rem Only this process tree sees the proxy setting, so nothing else on the
 rem machine is redirected. Right PDF inherits it from here, which is why
@@ -114,10 +86,23 @@ rem opening Right PDF from the Start menu will not work - run this instead.
 set "HTTPS_PROXY=http://127.0.0.1:%PROXY_PORT%"
 set "HTTP_PROXY=http://127.0.0.1:%PROXY_PORT%"
 
+echo.
 echo Starting Right PDF...
 start "" "%RIGHTPDF_EXE%"
 echo.
 echo Done. Close the rightpdf-proxy window when you are finished.
+echo.
+echo In Right PDF: Preferences - Generative AI - Microsoft Azure OpenAI
+echo   Endpoint            https://rightpdf-shim.openai.azure.com/
+echo   API key             any non-empty value
+echo   Chat deployment     gpt-4o
+echo   Embedding deploy    text-embedding-ada-002
+echo   Azure RBAC          leave unchecked
+echo.
+rem Full path: Git for Windows can put GNU coreutils ahead of System32, and its
+rem `timeout` rejects "/t" - the window would then close before anyone reads
+rem the settings above.
+"%SystemRoot%\System32\timeout.exe" /t 30 >nul
 exit /b 0
 
 :proxy_failed
@@ -128,7 +113,71 @@ echo.
 pause
 exit /b 1
 
-rem Returns errorlevel 0 when something is listening on PROXY_PORT.
+rem Returns errorlevel 0 when something is listening on PROXY_PORT. netstat
+rem rather than a script, so this works before any interpreter is available.
 :port_open
-python -c "import socket,sys; sys.exit(0 if socket.socket().connect_ex(('127.0.0.1',%PROXY_PORT%))==0 else 1)"
+netstat -an | findstr /c:"LISTENING" | findstr /c:":%PROXY_PORT% " >nul 2>&1
 exit /b %errorlevel%
+
+rem Right PDF's libcurl links schannel, so it validates the proxy's certificate
+rem against the Windows store. Without the CA it refuses the connection and
+rem reports only "network error or bad endpoint setting", which costs an hour.
+rem Compare errorlevel numerically: certutil reports failure as a negative
+rem HRESULT, and `if errorlevel 1` ("greater than or equal to 1") never fires.
+:check_ca
+certutil -user -verifystore Root mitmproxy >nul 2>&1
+if "%errorlevel%"=="0" exit /b 0
+set "CA_FILE=%USERPROFILE%\.mitmproxy\mitmproxy-ca-cert.cer"
+if not exist "%CA_FILE%" (
+    echo.
+    echo   WARNING   mitmproxy has not written its certificate yet.
+    echo             Run this again once the proxy has started.
+    exit /b 0
+)
+echo.
+echo   This redirect works by decrypting Right PDF's own HTTPS connection, so
+echo   Windows has to trust the certificate mitmproxy presents. That means
+echo   adding its CA to YOUR user's trusted roots - no administrator needed,
+echo   and removable with:  certutil -user -delstore Root mitmproxy
+echo.
+echo   Anything running as you will then trust certificates signed by that CA,
+echo   whose private key sits in %%USERPROFILE%%\.mitmproxy. Say no and the AI
+echo   features simply will not connect.
+echo.
+choice /C YN /N /M "   Add it to your certificate store now? [Y/N] "
+if errorlevel 2 (
+    echo   Skipped. Right PDF will report a network error until this is done.
+    exit /b 0
+)
+certutil -user -addstore Root "%CA_FILE%" >nul 2>&1
+if "%errorlevel%"=="0" (
+    echo   Certificate installed.
+) else (
+    echo   certutil failed. Install it by hand:
+    echo     certutil -user -addstore Root "%CA_FILE%"
+)
+exit /b 0
+
+rem Only reached when the bundled binary is missing.
+:need_python
+where python >nul 2>&1
+if errorlevel 1 (
+    echo mitmproxy\mitmdump.exe is missing and python is not on PATH.
+    echo Either restore the bundled mitmproxy folder next to this script, or
+    echo install Python 3.11+.
+    echo.
+    pause
+    exit /b 1
+)
+python -c "import mitmproxy" >nul 2>&1
+if errorlevel 1 (
+    echo Installing mitmproxy into your user site-packages...
+    python -m pip install --user --quiet mitmproxy
+    if errorlevel 1 (
+        echo pip install failed.
+        echo.
+        pause
+        exit /b 1
+    )
+)
+exit /b 0

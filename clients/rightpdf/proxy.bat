@@ -35,24 +35,61 @@ rem A key kept in its own file stays out of config.bat, which is the file people
 rem copy around and paste into tickets.
 if "%UPSTREAM_API_KEY%"=="" if not "%UPSTREAM_API_KEY_FILE%"=="" call :read_key_file
 
-rem The addon reads UPSTREAM_URL, UPSTREAM_DIALECT, UPSTREAM_API_KEY and
-rem MODEL_MAP straight from the environment, which config.bat has just set.
-rem Passing them as --set instead would mean quoting a URL and a JSON object
-rem through cmd, and cmd would eat the quotes.
+rem The bundled mitmdump.exe carries its own Python, so a machine with no
+rem Python at all still works. Fall back to an installed mitmproxy otherwise.
+rem
+rem Branch with goto, not if/else blocks. cmd reads a whole ( ... ) block in one
+rem go and decides where it ends by counting quotes, so a nested-quote line such
+rem as python -c "...mitmdump()" leaves that ")" outside any quotes and closes
+rem the block early - and it does so while parsing, even on the branch that is
+rem never taken, which broke the bundled path for everyone.
+set "MITM=%~dp0mitmproxy\mitmdump.exe"
+if exist "%MITM%" goto :runtime_bundled
+where python >nul 2>&1
+if errorlevel 1 goto :no_runtime
+set "RUNTIME=python"
+goto :runtime_ready
+:runtime_bundled
+set "RUNTIME=bundled"
+:runtime_ready
+
+rem The addon reads UPSTREAM_URL, UPSTREAM_DIALECT, UPSTREAM_API_KEY, MODEL_MAP
+rem and FORCE_ANSWER_LANGUAGE straight from the environment, which config.bat
+rem has just set. Passing them as --set instead would mean quoting a URL and a
+rem JSON object through cmd, and cmd would eat the quotes.
 set "MITM_OPTS="
 if not "%UPSTREAM_PROXY%"=="" set "MITM_OPTS=--mode upstream:%UPSTREAM_PROXY%"
 
 echo.
 echo   upstream  %UPSTREAM_URL%  (%UPSTREAM_DIALECT%)
 echo   proxy     127.0.0.1:%PROXY_PORT%
+echo   runtime   %RUNTIME%
 echo.
 
-python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure --set connection_strategy=lazy --set flow_detail=1 %MITM_OPTS%
-
+rem Listen on loopback only. The default, every interface, would let any machine
+rem on the network use this proxy - and the proxy attaches the upstream key to
+rem every request it forwards, so that is open access to the model with your
+rem credentials. It is also what makes Windows Firewall stop and ask, a prompt
+rem that group policy usually leaves greyed out.
+if "%RUNTIME%"=="python" goto :launch_python
+"%MITM%" --listen-host 127.0.0.1 -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure --set connection_strategy=lazy --set flow_detail=1 %MITM_OPTS%
+goto :exited
+:launch_python
+python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" --listen-host 127.0.0.1 -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure --set connection_strategy=lazy --set flow_detail=1 %MITM_OPTS%
+:exited
 echo.
 echo mitmproxy exited.
 pause
 exit /b %errorlevel%
+
+rem Neither runtime is available.
+:no_runtime
+echo Neither mitmproxy\mitmdump.exe nor python was found.
+echo Put the bundled mitmproxy folder next to this script, or install
+echo Python 3.11+ and let rightpdf-ai.bat install mitmproxy.
+echo.
+pause
+exit /b 1
 
 rem Read the first line of UPSTREAM_API_KEY_FILE into UPSTREAM_API_KEY. A
 rem relative path resolves next to this script rather than the current

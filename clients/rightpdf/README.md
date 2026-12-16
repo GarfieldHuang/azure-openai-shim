@@ -186,6 +186,39 @@ nslookup <你要用的名字>.openai.azure.com
 查不到才用。改名字不需要動任何設定檔，addon 是比對 `.openai.azure.com` 後綴，
 前面填什麼都會被轉走。
 
+## 打包給同仁（免安裝）
+
+同仁的電腦**不需要 Python、不需要 pip**。把官方的 Windows 獨立執行檔放進
+`mitmproxy\` 子資料夾，`proxy.bat` 會優先用它（它內建自己的 Python）：
+
+```
+文電通-ai助理\
+  rightpdf-ai.bat        ← 同仁只要雙擊這個
+  proxy.bat
+  rightpdf_rewrite.py
+  config.bat
+  secrets.env            ← 金鑰，第一行
+  mitmproxy\mitmdump.exe ← 官方獨立執行檔，約 26 MB
+```
+
+`mitmdump.exe` 取自 `https://downloads.mitmproxy.org/<版本>/mitmproxy-<版本>-windows-x86_64.zip`
+（zip 裡三支 exe，只需要 `mitmdump.exe`）。太大不進版控，已列在 `.gitignore`。
+
+找不到內建執行檔時才會退回系統 Python，再不行就叫你裝 Python 3.11+。
+
+同仁第一次雙擊時會發生的事：
+
+1. proxy 啟動，mitmproxy 在 `%USERPROFILE%\.mitmproxy\` 產生 CA
+2. 啟動器說明用途後問一次 `[Y/N]` 要不要把 CA 加進**他自己的**憑證存放區
+   （使用者層級，不需要系統管理員）
+3. 開 Right PDF，並在視窗印出介面要填的值，停留 30 秒
+
+CA 的詢問刻意放在 proxy 起來**之後**：憑證要 mitmproxy 跑過一次才存在，先問就會叫人
+去裝一個還不存在的檔案。
+
+**分享前注意**：`secrets.env` 跟著資料夾走就等於把金鑰一起給出去。如果那把金鑰是你
+個人的，複製給別人前先換成對方自己的，或拿掉讓他在 Right PDF 介面裡填。
+
 ## Right PDF 實際會送出的請求
 
 `api-version` 是寫死的 `2024-02-15-preview`：
