@@ -30,6 +30,14 @@ rem typing the real model id needs no mapping at all.
 rem Example: {"gpt-4o":"qwen3-32b","text-embedding-ada-002":"bge-m3"}
 set "MODEL_MAP="
 
+rem --- Answer language ---------------------------------------------------------
+rem Right PDF detects the answer language itself with libcld2 and writes it into
+rem the prompt as a hard lock. On short Han-only questions CLD2 often says
+rem Japanese, and the answer comes back in Japanese. Setting this replaces its
+rem choice. The translate feature's own target language is left alone.
+rem Leave blank to keep Right PDF's detection.
+set "FORCE_ANSWER_LANGUAGE="
+
 rem --- Local -------------------------------------------------------------------
 rem Local port for mitmproxy. Change only if something else already uses it.
 set "PROXY_PORT=8080"

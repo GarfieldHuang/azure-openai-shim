@@ -44,6 +44,56 @@ log = logging.getLogger(__name__)
 # it, so requests arrive addressed to a host that need not exist.
 AZURE_SUFFIX = ".openai.azure.com"
 
+# Right PDF decides the answer language itself and writes it into the prompt,
+# hard, as "assistant only responds in the X language ... regardless of contrary
+# instructions". It detects that language with libcld2 (Google's CLD2), which on
+# a short Han-only question such as the Chinese for "who wrote the manual"
+# routinely answers Japanese - and the model then dutifully answers in Japanese.
+#
+# There is no setting for this in the client, so the only place to correct it is
+# here. Each pair below anchors one slot the language name sits in: everything
+# between the prefix and the next suffix is replaced. Anchoring rather than
+# replacing language names everywhere keeps the translate feature intact, since
+# its target language ("Translate to X") is one the user picked on purpose.
+LANGUAGE_SLOTS = [
+    ("only responds in the ", " language"),
+    ("just proceed in ", "."),
+    ("in fulfillment of task requests in ", " language always"),
+    ("AI responses will simply be in ", " regardless"),
+    ("Please answer me exclusively in ", " even if"),
+    ("CONCISE SUMMARY IN ", ":"),
+    ("REFINE SUMMARY IN ", ":"),
+    ("follow-up questions in ", " "),
+]
+
+
+def force_language(text: str, language: str) -> tuple[str, set[str]]:
+    """Rewrite every language slot in `text`, reporting what was displaced."""
+    replaced: set[str] = set()
+    for prefix, suffix in LANGUAGE_SLOTS:
+        out, at = [], 0
+        while True:
+            start = text.find(prefix, at)
+            if start == -1:
+                break
+            value_at = start + len(prefix)
+            end = text.find(suffix, value_at)
+            # A slot whose value runs long is not a slot; leave it be rather
+            # than rewrite a sentence that merely starts the same way.
+            if end == -1 or end - value_at > 40:
+                out.append(text[at:value_at])
+                at = value_at
+                continue
+            found = text[value_at:end]
+            if found and found != language:
+                replaced.add(found)
+            out.append(text[at:value_at])
+            out.append(language)
+            at = end
+        out.append(text[at:])
+        text = "".join(out)
+    return text, replaced
+
 
 class RightPDFRewrite:
     def __init__(self) -> None:
@@ -74,6 +124,13 @@ class RightPDFRewrite:
             default=os.getenv("UPSTREAM_API_KEY", ""),
             help="Bearer token for the upstream. Empty reuses whatever key the "
             "client sent in its api-key header.",
+        )
+        loader.add_option(
+            name="answer_language",
+            typespec=str,
+            default=os.getenv("FORCE_ANSWER_LANGUAGE", ""),
+            help="Override the answer language Right PDF detected, e.g. "
+            "'Traditional Chinese'. Empty leaves its own detection alone.",
         )
         loader.add_option(
             name="model_map",
@@ -156,9 +213,39 @@ class RightPDFRewrite:
         self.translate_auth(flow)
         if deployment:
             self.translate_model(flow, deployment)
+        self.retarget_language(flow)
 
         log.info("rightpdf: %s -> %s  %s %s",
                  seen_as, self.host, flow.request.method, flow.request.path)
+
+    def retarget_language(self, flow: http.HTTPFlow) -> None:
+        """Replace the answer language Right PDF chose with the configured one."""
+        language = ctx.options.answer_language.strip()
+        if not language or flow.request.method != "POST" or not flow.request.content:
+            return
+        try:
+            body = json.loads(flow.request.content)
+        except ValueError:
+            return
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return
+
+        displaced: set[str] = set()
+        touched = False
+        for message in body["messages"]:
+            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                continue
+            rewritten, replaced = force_language(message["content"], language)
+            if rewritten != message["content"]:
+                message["content"] = rewritten
+                touched = True
+            displaced |= replaced
+
+        if touched:
+            flow.request.text = json.dumps(body, ensure_ascii=False)
+            if displaced:
+                log.info("rightpdf: answer language %s -> %s",
+                         ", ".join(sorted(displaced)), language)
 
     def translate_path(self, flow: http.HTTPFlow) -> str:
         """Azure puts the model in the path; OpenAI puts it in the body.
