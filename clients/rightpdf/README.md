@@ -73,36 +73,55 @@ curl --ssl-no-revoke -x http://127.0.0.1:8080 https://rightpdf-shim.openai.azure
 
 ## 運作方式
 
+addon 支援兩種上游，用 `UPSTREAM_DIALECT` 切換。
+
+**`openai`（預設）—— 直接連 OpenAI 相容的服務**，不需要 shim，也不需要第二台機器：
+
 ```
-Right PDF  --HTTPS_PROXY-->  mitmproxy  ---->  Cloudflare tunnel  ---->  shim  ---->  LM Studio
-   填假的 Azure 網址            改寫 Host                              （另一台機器）
+Right PDF  --HTTPS_PROXY-->  mitmproxy  ---->  你的 LLM 服務
+   填假的 Azure 網址          改寫目標 + 翻譯協定      /v1/chat/completions
 ```
 
-`rightpdf_rewrite.py` 只改連線目標和 `Host` header —— 因為 Right PDF 和 shim 兩邊
-講的都是 Azure 方言，路徑、標頭、body 原封不動轉過去。
+翻譯的內容：
+
+| Right PDF 送出 | 轉成 |
+| --- | --- |
+| `/openai/deployments/<名稱>/chat/completions` | `<UPSTREAM_URL>/chat/completions` |
+| `?api-version=2024-02-15-preview` | 丟掉 |
+| `api-key: <金鑰>` | `Authorization: Bearer <金鑰>` |
+| 路徑裡的部署名稱 | body 裡的 `model` |
+
+**`azure` —— 上游已經會講 Azure**（例如本 repo 的 shim 經由 tunnel）。這時只改連線
+目標和 `Host`，路徑、標頭、body 原封不動。
 
 ## 設定
 
-### 1. 在 shim 那台
-
-照根目錄 README 跑起來，記下 `start.sh` 印出的 endpoint：
-
-```
-endpoint  https://your-tunnel-name.trycloudflare.com
-api key   sk-local-...
-```
-
-### 2. 在 Right PDF 這台
+### 1. 填 config.bat
 
 ```cmd
 copy config.example.bat config.bat
 notepad config.bat
 ```
 
-把 `SHIM_TARGET` 換成上面那個網址（只要主機名也可以），確認 `RIGHTPDF_EXE` 路徑正確。
+| 變數 | 說明 |
+| --- | --- |
+| `UPSTREAM_URL` | 你的服務網址，含路徑前綴，例如 `https://llm.example.com/v1` |
+| `UPSTREAM_DIALECT` | `openai` 或 `azure` |
+| `UPSTREAM_API_KEY` | **留空**就沿用你在 Right PDF 裡填的金鑰（存在登錄檔、加密過）。只有在你寧願金鑰放檔案時才填 |
+| `MODEL_MAP` | 選填。`{"gpt-4o":"真實模型id"}`。留空的話你在 Right PDF 填什麼就送什麼 |
+| `RIGHTPDF_EXE` | Right PDF 執行檔路徑 |
+| `UPSTREAM_PROXY` | 留空。**地端主機絕對不要**走公司 proxy |
 
 需要 Python 3.11+；mitmproxy 會在第一次執行時自動 `pip install --user`，不需要
 系統管理員權限。
+
+### 2. 確認上游認得你的金鑰
+
+```cmd
+curl --ssl-no-revoke -H "Authorization: Bearer <你的金鑰>" https://llm.example.com/v1/models
+```
+
+列得出模型就對了。那串 model id 就是下面「部署名稱」要填的東西。
 
 ### 3. 裝 CA 憑證
 
@@ -136,14 +155,18 @@ rightpdf-ai.bat
 
 | 欄位 | 值 |
 | --- | --- |
-| 端點 / Endpoint | `https://rightpdf-shim.openai.azure.com/` ←**結尾斜線不能少** |
-| 金鑰 / API key | shim 的 `API_KEYS` 其中一個 |
-| 聊天部署名稱 | `DEPLOYMENT_MAP` 裡的鍵，或直接寫真實 model id |
-| 內嵌部署名稱 | 你的 embedding model |
+| 端點 / Endpoint | `https://rightpdf-shim.openai.azure.com/` ←假的，**結尾斜線不能少** |
+| 金鑰 / API key | 你上游的金鑰（`UPSTREAM_API_KEY` 留空時 addon 會原樣轉成 Bearer） |
+| 聊天部署名稱 | 真實的 chat model id，或 `MODEL_MAP` 裡的鍵 |
+| 內嵌部署名稱 | 真實的 embedding model id |
+| 模型 / Model | Azure 模式下被忽略，部署名稱優先，隨便填 |
 | Azure RBAC | **不要勾** —— 勾了會去打 `login.windows.net` |
 
+端點那欄跟你的上游位址完全無關，它只是用來騙過 Right PDF 的主機名檢查。真正的位址
+在 `config.bat` 的 `UPSTREAM_URL`。
+
 按測試。mitmproxy 視窗應該會出現一行
-`rightpdf: rightpdf-shim.openai.azure.com -> <你的 shim>`。
+`rightpdf: rightpdf-shim.openai.azure.com -> <你的主機>  POST /v1/chat/completions`。
 
 ### 主機名不要亂取
 
@@ -173,7 +196,13 @@ POST /openai/deployments/{DocDeployment}/embeddings?api-version=2024-02-15-previ
 api-key: <金鑰>
 ```
 
-聊天走 SSE 串流。shim 的四條 Azure 路由都涵蓋到了，不用額外設定。
+實測 Right PDF **不用串流** —— 所有回應都是單一完整的 `application/json`，`stream`
+從來沒被設成 true。
+
+這件事有個後果：模型生成期間連線上完全沒有資料流動。中間若隔著會算閒置時間的設備
+（公司 proxy 常見 60 秒），超時就會被掐斷，而 Right PDF 只會說「網路錯誤」。地端主機
+走內網直連通常不會遇到；若上游在外網，本 repo 的 shim 有做保活可以墊在中間
+（`UPSTREAM_DIALECT=azure`）。
 
 ## 疑難排解
 
@@ -187,11 +216,18 @@ api-key: <金鑰>
 
 注意這跟 `Bad endpoint setting.` 是**不同**的訊息 —— 後者才是主機名格式不合。
 
-**mitmproxy 有看到請求，但回 502** — mitmproxy 連不到 tunnel。如果對外要走公司 proxy，
-在 config.bat 填 `UPSTREAM_PROXY`。
+**mitmproxy 有看到請求，但回 502** — mitmproxy 連不到上游。檢查 `UPSTREAM_URL`。
+對外的服務若要走公司 proxy 才出得去，在 config.bat 填 `UPSTREAM_PROXY`；**地端主機
+反而不能填**，填了會被繞去外網找不到。
 
-**回 404 而且不是 shim 回的** — tunnel 網址過期了。Cloudflare quick tunnel 每次重啟
-就換網址，更新 config.bat 的 `SHIM_TARGET`。
+**回 401 `Invalid API Key`** — 金鑰錯。這個錯訊代表標頭形狀是對的，上游收到了
+`Authorization: Bearer`，只是值不被接受。
+
+**回 401 `Not authenticated`** — 完全沒帶金鑰。`UPSTREAM_API_KEY` 留空時 addon 會沿用
+Right PDF 送來的 `api-key`，所以 Right PDF 的金鑰欄位不能是空的。
+
+**回 404 而且是上游回的** — `UPSTREAM_URL` 的路徑前綴不對（少了 `/v1` 之類），或
+模型名稱不存在。
 
 **AI 功能整個沒反應** — 確認 `rightpdf-proxy` 視窗還開著，而且 Right PDF 是用
 `rightpdf-ai.bat` 開的。從開始選單直接開不會帶 `HTTPS_PROXY`。

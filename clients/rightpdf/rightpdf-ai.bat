@@ -25,13 +25,14 @@ if not exist "%~dp0config.bat" (
 )
 call "%~dp0config.bat"
 
-if "%SHIM_TARGET%"=="" (
-    echo SHIM_TARGET is empty in config.bat.
-    echo Put the address start.sh printed on the server machine there.
+if "%UPSTREAM_URL%"=="" (
+    echo UPSTREAM_URL is empty in config.bat.
+    echo Point it at your model server, e.g. https://llm.example.com/v1
     echo.
     pause
     exit /b 1
 )
+if "%UPSTREAM_DIALECT%"=="" set "UPSTREAM_DIALECT=openai"
 if "%PROXY_PORT%"=="" set "PROXY_PORT=8080"
 
 rem Quote the echoed path: cmd expands variables while parsing the whole
@@ -85,7 +86,7 @@ if not "%errorlevel%"=="0" (
 )
 
 echo.
-echo   shim      %SHIM_TARGET%
+echo   upstream  %UPSTREAM_URL%  (%UPSTREAM_DIALECT%)
 echo   endpoint  https://rightpdf-shim.openai.azure.com/  ^<- type this into Right PDF
 echo.
 

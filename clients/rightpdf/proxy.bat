@@ -21,24 +21,29 @@ if not exist "%~dp0config.bat" (
 )
 call "%~dp0config.bat"
 
-if "%SHIM_TARGET%"=="" (
-    echo SHIM_TARGET is empty in config.bat.
-    echo Put the address start.sh printed on the server machine there.
+if "%UPSTREAM_URL%"=="" (
+    echo UPSTREAM_URL is empty in config.bat.
+    echo Point it at your model server, e.g. https://llm.example.com/v1
     echo.
     pause
     exit /b 1
 )
 if "%PROXY_PORT%"=="" set "PROXY_PORT=8080"
+if "%UPSTREAM_DIALECT%"=="" set "UPSTREAM_DIALECT=openai"
 
-set "MITM_OPTS=--set shim_target=%SHIM_TARGET% --set connection_strategy=lazy --set flow_detail=1"
-if not "%UPSTREAM_PROXY%"=="" set "MITM_OPTS=%MITM_OPTS% --mode upstream:%UPSTREAM_PROXY%"
+rem The addon reads UPSTREAM_URL, UPSTREAM_DIALECT, UPSTREAM_API_KEY and
+rem MODEL_MAP straight from the environment, which config.bat has just set.
+rem Passing them as --set instead would mean quoting a URL and a JSON object
+rem through cmd, and cmd would eat the quotes.
+set "MITM_OPTS="
+if not "%UPSTREAM_PROXY%"=="" set "MITM_OPTS=--mode upstream:%UPSTREAM_PROXY%"
 
 echo.
-echo   shim   %SHIM_TARGET%
-echo   proxy  127.0.0.1:%PROXY_PORT%
+echo   upstream  %UPSTREAM_URL%  (%UPSTREAM_DIALECT%)
+echo   proxy     127.0.0.1:%PROXY_PORT%
 echo.
 
-python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure %MITM_OPTS%
+python -c "from mitmproxy.tools.main import mitmdump; mitmdump()" -p %PROXY_PORT% -s "%~dp0rightpdf_rewrite.py" --ssl-insecure --set connection_strategy=lazy --set flow_detail=1 %MITM_OPTS%
 
 echo.
 echo mitmproxy exited.

@@ -167,6 +167,11 @@ hostname, and it rewrites the destination to this shim.
 The client machine does not need to be the machine running the shim — only the
 tunnel URL travels between them.
 
+The Right PDF redirector can also skip this shim entirely and translate Azure to
+OpenAI itself, which is the simpler setup when the model already runs somewhere
+the client can reach (an on-prem gateway, a server on the same LAN). Set its
+`UPSTREAM_DIALECT=openai`; `azure` keeps the shim in the path.
+
 ## Routes
 
 | Method   | Path                                              |

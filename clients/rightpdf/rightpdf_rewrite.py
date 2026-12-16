@@ -1,29 +1,37 @@
-"""mitmproxy addon: point Right PDF Pro's AI Assistant at this shim.
+"""mitmproxy addon: point Right PDF Pro's AI Assistant at a server of your own.
 
 Right PDF validates the Azure endpoint typed into its settings dialog and
-rejects anything that is not `https://<label>.openai.azure.com/` — so a tunnel
-URL can never be entered directly. Disassembly of `AIAssistant.zxt` shows the
-check is two literal string comparisons (prefix `https://`, suffix
-`.openai.azure.com/`) run while the request is *built*, not only when settings
-are saved, so there is no settings-only way around it.
+rejects anything that is not `https://<label>.openai.azure.com/`. Disassembly of
+`AIAssistant.zxt` (0x100aad20) shows the check is two literal string
+comparisons, a `https://` prefix and a `.openai.azure.com/` suffix, run while
+the request is *built* rather than only when settings are saved, so there is no
+settings-only way around it.
 
 The workaround: type a fake but well-formed Azure hostname, and send the
-client's traffic through this addon, which rewrites the destination to wherever
-the shim actually lives. Right PDF speaks Azure natively and so does the shim,
-so only the host has to change — path, headers and body pass through untouched.
+client's traffic through this addon, which redirects it to wherever the model
+actually lives.
 
-    mitmdump -p 8080 -s rightpdf_rewrite.py --ssl-insecure --set shim_target=<host>
+Two upstream dialects:
 
-The client's TLS verification is what makes this work at all: AIAssistant.zxt
-links libcurl against OpenSSL with an OPENSSLDIR that does not exist on disk and
-ships no CA bundle, so it cannot be verifying peers. mitmproxy's generated
-certificate is therefore accepted without installing anything.
+  openai  An OpenAI-compatible server (vLLM, LM Studio, an in-house gateway).
+          The addon also translates: Azure's deployment-in-the-path becomes
+          `model` in the body, `api-key` becomes `Authorization: Bearer`, and
+          the `api-version` query is dropped.
 
-See README.md in this directory for the full setup.
+  azure   Something that already speaks Azure, such as this repo's shim. Only
+          the destination changes; path, headers and body pass through.
+
+    mitmdump -p 8080 -s rightpdf_rewrite.py --ssl-insecure \
+        --set upstream=https://host/v1 --set dialect=openai
+
+The client's TLS verification is what makes the CA install necessary: Right
+PDF's libcurl imports CRYPT32 and bcrypt and neither OpenSSL library, so it
+validates through schannel against the Windows certificate store. See README.md.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from urllib.parse import urlsplit
@@ -33,64 +41,176 @@ from mitmproxy import ctx, http
 log = logging.getLogger(__name__)
 
 # Right PDF requires the endpoint to end in this. Any label works in front of
-# it, so requests arrive addressed to a host that does not exist.
+# it, so requests arrive addressed to a host that need not exist.
 AZURE_SUFFIX = ".openai.azure.com"
-
-
-def _parse_target(raw: str) -> tuple[str, int]:
-    """Accept `host`, `host:port` or a full URL; return (host, port)."""
-    raw = raw.strip()
-    if "//" not in raw:
-        raw = "https://" + raw
-    parts = urlsplit(raw)
-    if not parts.hostname:
-        raise ValueError(f"cannot read a hostname out of {raw!r}")
-    return parts.hostname, parts.port or (80 if parts.scheme == "http" else 443)
 
 
 class RightPDFRewrite:
     def __init__(self) -> None:
+        self.scheme = "https"
         self.host = ""
         self.port = 443
-        self.scheme = "https"
+        self.host_header = ""
+        self.base_path = ""
+        self.dialect = "openai"
+        self.model_map: dict[str, str] = {}
 
     def load(self, loader) -> None:
         loader.add_option(
-            name="shim_target",
+            name="upstream",
             typespec=str,
-            default=os.getenv("SHIM_TARGET", ""),
-            help="Where to send Right PDF's Azure traffic: host, host:port or a "
-            "full URL. Defaults to the SHIM_TARGET environment variable.",
+            default=os.getenv("UPSTREAM_URL", ""),
+            help="Base URL of the server to redirect to, e.g. https://host/v1",
+        )
+        loader.add_option(
+            name="dialect",
+            typespec=str,
+            default=os.getenv("UPSTREAM_DIALECT", "openai"),
+            help="openai (translate Azure -> OpenAI) or azure (redirect only).",
+        )
+        loader.add_option(
+            name="upstream_key",
+            typespec=str,
+            default=os.getenv("UPSTREAM_API_KEY", ""),
+            help="Bearer token for the upstream. Empty reuses whatever key the "
+            "client sent in its api-key header.",
+        )
+        loader.add_option(
+            name="model_map",
+            typespec=str,
+            default=os.getenv("MODEL_MAP", ""),
+            help='JSON mapping deployment name to real model id, e.g. '
+            '{"gpt-4o":"qwen3-32b"}. Unmapped names pass through unchanged.',
         )
 
     def configure(self, updated) -> None:
-        if "shim_target" not in updated:
-            return
-        raw = ctx.options.shim_target
-        if not raw:
-            # Fail loudly rather than forward to a host that does not exist —
-            # the client would report a network error and you would go looking
-            # for the fault in the tunnel.
-            raise ValueError(
-                "shim_target is required. Pass --set shim_target=<host>, or set "
-                "the SHIM_TARGET environment variable."
+        if "upstream" in updated:
+            raw = ctx.options.upstream.strip()
+            if not raw:
+                # Fail loudly rather than forward to a host that does not exist
+                # - the client would report a network error and you would go
+                # looking for the fault in the network.
+                raise ValueError(
+                    "upstream is required. Pass --set upstream=https://host/v1, "
+                    "or set the UPSTREAM_URL environment variable."
+                )
+            if "//" not in raw:
+                raw = "https://" + raw
+            parts = urlsplit(raw)
+            if not parts.hostname:
+                raise ValueError(f"cannot read a hostname out of {raw!r}")
+            self.scheme = parts.scheme or "https"
+            self.host = parts.hostname
+            self.port = parts.port or (80 if self.scheme == "http" else 443)
+            self.base_path = parts.path.rstrip("/")
+            # A Host header carries the port unless it is the scheme's default,
+            # so an upstream on http://host:8000 is addressed as it expects.
+            default_port = 80 if self.scheme == "http" else 443
+            self.host_header = (
+                self.host if self.port == default_port else f"{self.host}:{self.port}"
             )
-        self.host, self.port = _parse_target(raw)
-        self.scheme = "http" if self.port == 80 else "https"
-        log.info(f"rightpdf: *{AZURE_SUFFIX} -> {self.scheme}://{self.host}:{self.port}")
+
+        if "dialect" in updated:
+            value = ctx.options.dialect.strip().lower()
+            if value not in ("openai", "azure"):
+                raise ValueError(f"dialect must be openai or azure, not {value!r}")
+            self.dialect = value
+
+        if "model_map" in updated:
+            raw = ctx.options.model_map.strip()
+            try:
+                self.model_map = json.loads(raw) if raw else {}
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"model_map is not valid JSON: {exc}") from exc
+            if not isinstance(self.model_map, dict):
+                raise ValueError("model_map must be a JSON object")
+
+        if updated & {"upstream", "dialect", "model_map"} and self.host:
+            log.info(
+                "rightpdf: *%s -> %s://%s:%d%s (%s)",
+                AZURE_SUFFIX, self.scheme, self.host, self.port,
+                self.base_path or "/", self.dialect,
+            )
+            for name, model in self.model_map.items():
+                log.info("rightpdf: deployment %s -> %s", name, model)
 
     def request(self, flow: http.HTTPFlow) -> None:
         if not flow.request.pretty_host.endswith(AZURE_SUFFIX):
             return
+
         seen_as = flow.request.pretty_host
         flow.request.host = self.host
         flow.request.port = self.port
         flow.request.scheme = self.scheme
         # Set the Host header separately: assigning `host` only redirects the
-        # connection. Cloudflare routes on Host, so a stale one earns a 404
-        # from the tunnel instead of a reply from the shim.
-        flow.request.host_header = self.host
-        log.info(f"rightpdf: {seen_as} -> {self.host}  {flow.request.method} {flow.request.path}")
+        # connection, and a gateway that routes on Host would still see the
+        # fake Azure name.
+        flow.request.host_header = self.host_header
+
+        if self.dialect == "azure":
+            log.info("rightpdf: %s -> %s  %s %s",
+                     seen_as, self.host, flow.request.method, flow.request.path)
+            return
+
+        deployment = self.translate_path(flow)
+        self.translate_auth(flow)
+        if deployment:
+            self.translate_model(flow, deployment)
+
+        log.info("rightpdf: %s -> %s  %s %s",
+                 seen_as, self.host, flow.request.method, flow.request.path)
+
+    def translate_path(self, flow: http.HTTPFlow) -> str:
+        """Azure puts the model in the path; OpenAI puts it in the body.
+
+        /openai/deployments/<deployment>/chat/completions?api-version=...
+            -> <base>/chat/completions
+
+        Returns the deployment name so the caller can place it in the body.
+        Assigning `path` without a query also drops api-version, which an
+        OpenAI-compatible server has no use for.
+        """
+        parts = list(flow.request.path_components)
+        deployment = ""
+
+        if len(parts) >= 4 and parts[0] == "openai" and parts[1] == "deployments":
+            deployment = parts[2]
+            tail = "/".join(parts[3:])
+        elif parts[:2] in (["openai", "models"], ["openai", "deployments"]):
+            tail = "models"
+        else:
+            # Anything unrecognised keeps its shape; a 404 from the upstream is
+            # a clearer signal than a silently mangled path.
+            tail = "/".join(parts)
+
+        flow.request.path = f"{self.base_path}/{tail}"
+        return deployment
+
+    def translate_auth(self, flow: http.HTTPFlow) -> None:
+        """Azure authenticates with an `api-key` header, OpenAI with a bearer.
+
+        An empty upstream_key reuses whatever the client sent, so the key can
+        live in Right PDF's own settings (encrypted in the registry) instead of
+        in a plaintext config file.
+        """
+        sent = flow.request.headers.pop("api-key", "")
+        key = ctx.options.upstream_key.strip() or sent
+        if key:
+            flow.request.headers["authorization"] = f"Bearer {key}"
+
+    def translate_model(self, flow: http.HTTPFlow, deployment: str) -> None:
+        """Put the deployment name in the body as `model`, mapped if configured."""
+        if flow.request.method != "POST" or not flow.request.content:
+            return
+        try:
+            body = json.loads(flow.request.content)
+        except ValueError:
+            log.warning("rightpdf: body is not JSON, leaving it alone")
+            return
+        if not isinstance(body, dict):
+            return
+        body["model"] = self.model_map.get(deployment, deployment)
+        flow.request.text = json.dumps(body, ensure_ascii=False)
 
 
 addons = [RightPDFRewrite()]
