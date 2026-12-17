@@ -21,6 +21,10 @@ Two upstream dialects:
   azure   Something that already speaks Azure, such as this repo's shim. Only
           the destination changes; path, headers and body pass through.
 
+Embeddings can go to a different server from chat (`embed_upstream`), for when
+the gateway that serves the chat model has no embedding model. Both use the
+same dialect.
+
     mitmdump -p 8080 -s rightpdf_rewrite.py --ssl-insecure \
         --set upstream=https://host/v1 --set dialect=openai
 
@@ -95,13 +99,34 @@ def force_language(text: str, language: str) -> tuple[str, set[str]]:
     return text, replaced
 
 
+class Upstream:
+    """Where one kind of request goes, parsed once from a base URL."""
+
+    def __init__(self, raw: str) -> None:
+        if "//" not in raw:
+            raw = "https://" + raw
+        parts = urlsplit(raw)
+        if not parts.hostname:
+            raise ValueError(f"cannot read a hostname out of {raw!r}")
+        self.scheme = parts.scheme or "https"
+        self.host = parts.hostname
+        default_port = 80 if self.scheme == "http" else 443
+        self.port = parts.port or default_port
+        self.base_path = parts.path.rstrip("/")
+        # A Host header carries the port unless it is the scheme's default,
+        # so an upstream on http://host:8000 is addressed as it expects.
+        self.host_header = (
+            self.host if self.port == default_port else f"{self.host}:{self.port}"
+        )
+
+    def __str__(self) -> str:
+        return f"{self.scheme}://{self.host}:{self.port}{self.base_path or '/'}"
+
+
 class RightPDFRewrite:
     def __init__(self) -> None:
-        self.scheme = "https"
-        self.host = ""
-        self.port = 443
-        self.host_header = ""
-        self.base_path = ""
+        self.chat: Upstream | None = None
+        self.embed: Upstream | None = None
         self.dialect = "openai"
         self.model_map: dict[str, str] = {}
 
@@ -124,6 +149,19 @@ class RightPDFRewrite:
             default=os.getenv("UPSTREAM_API_KEY", ""),
             help="Bearer token for the upstream. Empty reuses whatever key the "
             "client sent in its api-key header.",
+        )
+        loader.add_option(
+            name="embed_upstream",
+            typespec=str,
+            default=os.getenv("EMBED_UPSTREAM_URL", ""),
+            help="Base URL for embedding requests only. Empty sends them to "
+            "upstream along with everything else.",
+        )
+        loader.add_option(
+            name="embed_upstream_key",
+            typespec=str,
+            default=os.getenv("EMBED_UPSTREAM_API_KEY", ""),
+            help="Bearer token for embed_upstream. Empty reuses the client's key.",
         )
         loader.add_option(
             name="answer_language",
@@ -151,21 +189,11 @@ class RightPDFRewrite:
                     "upstream is required. Pass --set upstream=https://host/v1, "
                     "or set the UPSTREAM_URL environment variable."
                 )
-            if "//" not in raw:
-                raw = "https://" + raw
-            parts = urlsplit(raw)
-            if not parts.hostname:
-                raise ValueError(f"cannot read a hostname out of {raw!r}")
-            self.scheme = parts.scheme or "https"
-            self.host = parts.hostname
-            self.port = parts.port or (80 if self.scheme == "http" else 443)
-            self.base_path = parts.path.rstrip("/")
-            # A Host header carries the port unless it is the scheme's default,
-            # so an upstream on http://host:8000 is addressed as it expects.
-            default_port = 80 if self.scheme == "http" else 443
-            self.host_header = (
-                self.host if self.port == default_port else f"{self.host}:{self.port}"
-            )
+            self.chat = Upstream(raw)
+
+        if "embed_upstream" in updated:
+            raw = ctx.options.embed_upstream.strip()
+            self.embed = Upstream(raw) if raw else None
 
         if "dialect" in updated:
             value = ctx.options.dialect.strip().lower()
@@ -182,12 +210,10 @@ class RightPDFRewrite:
             if not isinstance(self.model_map, dict):
                 raise ValueError("model_map must be a JSON object")
 
-        if updated & {"upstream", "dialect", "model_map"} and self.host:
-            log.info(
-                "rightpdf: *%s -> %s://%s:%d%s (%s)",
-                AZURE_SUFFIX, self.scheme, self.host, self.port,
-                self.base_path or "/", self.dialect,
-            )
+        if updated & {"upstream", "embed_upstream", "dialect", "model_map"} and self.chat:
+            log.info("rightpdf: *%s -> %s (%s)", AZURE_SUFFIX, self.chat, self.dialect)
+            if self.embed:
+                log.info("rightpdf: embeddings -> %s", self.embed)
             for name, model in self.model_map.items():
                 log.info("rightpdf: deployment %s -> %s", name, model)
 
@@ -196,27 +222,35 @@ class RightPDFRewrite:
             return
 
         seen_as = flow.request.pretty_host
-        flow.request.host = self.host
-        flow.request.port = self.port
-        flow.request.scheme = self.scheme
+        # Route before the path is rewritten: Azure's path ends in the
+        # operation, /openai/deployments/<name>/embeddings.
+        is_embedding = tuple(flow.request.path_components[-1:]) == ("embeddings",)
+        if is_embedding and self.embed:
+            target, key = self.embed, ctx.options.embed_upstream_key
+        else:
+            target, key = self.chat, ctx.options.upstream_key
+
+        flow.request.host = target.host
+        flow.request.port = target.port
+        flow.request.scheme = target.scheme
         # Set the Host header separately: assigning `host` only redirects the
         # connection, and a gateway that routes on Host would still see the
         # fake Azure name.
-        flow.request.host_header = self.host_header
+        flow.request.host_header = target.host_header
 
         if self.dialect == "azure":
             log.info("rightpdf: %s -> %s  %s %s",
-                     seen_as, self.host, flow.request.method, flow.request.path)
+                     seen_as, target.host, flow.request.method, flow.request.path)
             return
 
-        deployment = self.translate_path(flow)
-        self.translate_auth(flow)
+        deployment = self.translate_path(flow, target.base_path)
+        self.translate_auth(flow, key)
         if deployment:
             self.translate_model(flow, deployment)
         self.retarget_language(flow)
 
         log.info("rightpdf: %s -> %s  %s %s",
-                 seen_as, self.host, flow.request.method, flow.request.path)
+                 seen_as, target.host, flow.request.method, flow.request.path)
 
     def retarget_language(self, flow: http.HTTPFlow) -> None:
         """Replace the answer language Right PDF chose with the configured one."""
@@ -247,7 +281,7 @@ class RightPDFRewrite:
                 log.info("rightpdf: answer language %s -> %s",
                          ", ".join(sorted(displaced)), language)
 
-    def translate_path(self, flow: http.HTTPFlow) -> str:
+    def translate_path(self, flow: http.HTTPFlow, base_path: str) -> str:
         """Azure puts the model in the path; OpenAI puts it in the body.
 
         /openai/deployments/<deployment>/chat/completions?api-version=...
@@ -270,18 +304,18 @@ class RightPDFRewrite:
             # a clearer signal than a silently mangled path.
             tail = "/".join(parts)
 
-        flow.request.path = f"{self.base_path}/{tail}"
+        flow.request.path = f"{base_path}/{tail}"
         return deployment
 
-    def translate_auth(self, flow: http.HTTPFlow) -> None:
+    def translate_auth(self, flow: http.HTTPFlow, upstream_key: str) -> None:
         """Azure authenticates with an `api-key` header, OpenAI with a bearer.
 
-        An empty upstream_key reuses whatever the client sent, so the key can
+        An empty key reuses whatever the client sent, so the key can
         live in Right PDF's own settings (encrypted in the registry) instead of
         in a plaintext config file.
         """
         sent = flow.request.headers.pop("api-key", "")
-        key = ctx.options.upstream_key.strip() or sent
+        key = upstream_key.strip() or sent
         if key:
             flow.request.headers["authorization"] = f"Bearer {key}"
 

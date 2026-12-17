@@ -33,7 +33,9 @@ if "%UPSTREAM_DIALECT%"=="" set "UPSTREAM_DIALECT=openai"
 
 rem A key kept in its own file stays out of config.bat, which is the file people
 rem copy around and paste into tickets.
-if "%UPSTREAM_API_KEY%"=="" if not "%UPSTREAM_API_KEY_FILE%"=="" call :read_key_file
+if "%UPSTREAM_API_KEY%"=="" if not "%UPSTREAM_API_KEY_FILE%"=="" call :read_key_file UPSTREAM_API_KEY "%UPSTREAM_API_KEY_NAME%"
+rem Embeddings may go to their own server, with their own key from the same file.
+if not "%EMBED_UPSTREAM_URL%"=="" if "%EMBED_UPSTREAM_API_KEY%"=="" if not "%EMBED_UPSTREAM_API_KEY_NAME%"=="" if not "%UPSTREAM_API_KEY_FILE%"=="" call :read_key_file EMBED_UPSTREAM_API_KEY "%EMBED_UPSTREAM_API_KEY_NAME%"
 
 rem The bundled mitmdump.exe carries its own Python, so a machine with no
 rem Python at all still works. Fall back to an installed mitmproxy otherwise.
@@ -62,6 +64,7 @@ if not "%UPSTREAM_PROXY%"=="" set "MITM_OPTS=--mode upstream:%UPSTREAM_PROXY%"
 
 echo.
 echo   upstream  %UPSTREAM_URL%  (%UPSTREAM_DIALECT%)
+if not "%EMBED_UPSTREAM_URL%"=="" echo   embedding %EMBED_UPSTREAM_URL%
 echo   proxy     127.0.0.1:%PROXY_PORT%
 echo   runtime   %RUNTIME%
 echo.
@@ -91,9 +94,9 @@ echo.
 pause
 exit /b 1
 
-rem Fill UPSTREAM_API_KEY from UPSTREAM_API_KEY_FILE. The file holds one
-rem NAME=value line per key, so several upstreams can share it, and
-rem UPSTREAM_API_KEY_NAME picks the line. Lines starting with # are comments.
+rem call :read_key_file VAR NAME - fill VAR from UPSTREAM_API_KEY_FILE. The file
+rem holds one NAME=value line per key, so several upstreams can share it, and
+rem NAME picks the line. Lines starting with # are comments.
 rem With no name set, the whole first line is the key (the older format).
 rem A relative path resolves next to this script rather than the current
 rem directory, which is not searched on a hardened machine anyway.
@@ -106,12 +109,12 @@ if not exist "%KEY_PATH%" (
     echo             Falling back to the key typed into Right PDF.
     exit /b 0
 )
-if "%UPSTREAM_API_KEY_NAME%"=="" goto :key_first_line
+if "%~2"=="" goto :key_first_line
 rem tokens=1,* keeps any "=" inside the key itself.
-for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%KEY_PATH%") do if /i "%%A"=="%UPSTREAM_API_KEY_NAME%" set "UPSTREAM_API_KEY=%%B"
-if "%UPSTREAM_API_KEY%"=="" echo   WARNING   no %UPSTREAM_API_KEY_NAME%=... line with a value in "%KEY_PATH%"
+for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%KEY_PATH%") do if /i "%%A"=="%~2" set "%~1=%%B"
+if not defined %~1 echo   WARNING   no %~2=... line with a value in "%KEY_PATH%"
 exit /b 0
 :key_first_line
-set /p UPSTREAM_API_KEY=<"%KEY_PATH%"
-if "%UPSTREAM_API_KEY%"=="" echo   WARNING   key file is empty: "%KEY_PATH%"
+set /p %~1=<"%KEY_PATH%"
+if not defined %~1 echo   WARNING   key file is empty: "%KEY_PATH%"
 exit /b 0

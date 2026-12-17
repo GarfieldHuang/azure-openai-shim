@@ -30,6 +30,15 @@ rem     MAIAGENT_API_KEY=...
 rem Leave empty if the file is just the bare key on its first line.
 set "UPSTREAM_API_KEY_NAME="
 
+rem Optional: send embeddings somewhere else, e.g. when the chat gateway has no
+rem embedding model. Same dialect as UPSTREAM_URL. The key comes from the line
+rem EMBED_UPSTREAM_API_KEY_NAME names in UPSTREAM_API_KEY_FILE, or set
+rem EMBED_UPSTREAM_API_KEY directly. Leave the URL empty to send everything to
+rem UPSTREAM_URL.
+set "EMBED_UPSTREAM_URL="
+set "EMBED_UPSTREAM_API_KEY="
+set "EMBED_UPSTREAM_API_KEY_NAME="
+
 rem --- Model names ------------------------------------------------------------
 rem Optional. Maps the deployment name you type in Right PDF onto the real
 rem model id. Leave blank and whatever you type is sent through unchanged, so

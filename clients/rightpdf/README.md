@@ -198,6 +198,21 @@ MAIAGENT_API_KEY=...
 `config.bat` 用 `UPSTREAM_API_KEY_NAME` 指定要用哪一把。沒設名稱時，整個檔案第一行就是金鑰
 （舊格式仍然可用）。
 
+## 聊天與內嵌分送不同主機
+
+聊天用的閘道如果沒有內嵌模型，可以讓內嵌另外走一台：
+
+```
+set "UPSTREAM_URL=https://buddy-api.twse.com.tw/api/v1"
+set "UPSTREAM_API_KEY_NAME=MAIAGENT_API_KEY"
+set "EMBED_UPSTREAM_URL=https://mm-api.twse.com.tw/v1"
+set "EMBED_UPSTREAM_API_KEY_NAME=MM_API_KEY"
+set "MODEL_MAP={"gpt-4o":"google/gemma-4-31B-it","text-embedding-ada-002":"harrier-oss-v1-270m:1"}"
+```
+
+路徑結尾是 `/embeddings` 的請求送 `EMBED_UPSTREAM_URL`，其他都送 `UPSTREAM_URL`。兩邊的金鑰都從
+`secrets.env` 依名稱讀取；`EMBED_UPSTREAM_URL` 留空就全部送 `UPSTREAM_URL`。
+
 ## 打包給同仁（免安裝）
 
 同仁的電腦**不需要 Python、不需要 pip**。把官方的 Windows 獨立執行檔放進
