@@ -91,8 +91,11 @@ echo.
 pause
 exit /b 1
 
-rem Read the first line of UPSTREAM_API_KEY_FILE into UPSTREAM_API_KEY. A
-rem relative path resolves next to this script rather than the current
+rem Fill UPSTREAM_API_KEY from UPSTREAM_API_KEY_FILE. The file holds one
+rem NAME=value line per key, so several upstreams can share it, and
+rem UPSTREAM_API_KEY_NAME picks the line. Lines starting with # are comments.
+rem With no name set, the whole first line is the key (the older format).
+rem A relative path resolves next to this script rather than the current
 rem directory, which is not searched on a hardened machine anyway.
 :read_key_file
 set "KEY_PATH=%UPSTREAM_API_KEY_FILE%"
@@ -103,6 +106,12 @@ if not exist "%KEY_PATH%" (
     echo             Falling back to the key typed into Right PDF.
     exit /b 0
 )
+if "%UPSTREAM_API_KEY_NAME%"=="" goto :key_first_line
+rem tokens=1,* keeps any "=" inside the key itself.
+for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%KEY_PATH%") do if /i "%%A"=="%UPSTREAM_API_KEY_NAME%" set "UPSTREAM_API_KEY=%%B"
+if "%UPSTREAM_API_KEY%"=="" echo   WARNING   no %UPSTREAM_API_KEY_NAME%=... line with a value in "%KEY_PATH%"
+exit /b 0
+:key_first_line
 set /p UPSTREAM_API_KEY=<"%KEY_PATH%"
 if "%UPSTREAM_API_KEY%"=="" echo   WARNING   key file is empty: "%KEY_PATH%"
 exit /b 0

@@ -186,6 +186,18 @@ nslookup <你要用的名字>.openai.azure.com
 查不到才用。改名字不需要動任何設定檔，addon 是比對 `.openai.azure.com` 後綴，
 前面填什麼都會被轉走。
 
+## 金鑰檔 secrets.env
+
+一行一把，`名稱=金鑰`（等號兩邊不要空白、不要加引號），`#` 開頭是註解：
+
+```
+MM_API_KEY=sk-...
+MAIAGENT_API_KEY=...
+```
+
+`config.bat` 用 `UPSTREAM_API_KEY_NAME` 指定要用哪一把。沒設名稱時，整個檔案第一行就是金鑰
+（舊格式仍然可用）。
+
 ## 打包給同仁（免安裝）
 
 同仁的電腦**不需要 Python、不需要 pip**。把官方的 Windows 獨立執行檔放進
@@ -197,7 +209,7 @@ nslookup <你要用的名字>.openai.azure.com
   proxy.bat
   rightpdf_rewrite.py
   config.bat
-  secrets.env            ← 金鑰，第一行
+  secrets.env            ← 金鑰，每行一把 NAME=value
   mitmproxy\mitmdump.exe ← 官方獨立執行檔，約 26 MB
 ```
 

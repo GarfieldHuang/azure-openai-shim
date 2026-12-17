@@ -23,6 +23,13 @@ rem Or keep the key in its own file, first line only. A relative path resolves
 rem next to this config file. Used only when UPSTREAM_API_KEY above is empty.
 set "UPSTREAM_API_KEY_FILE="
 
+rem Which line of that file to use. The file holds one NAME=value per line,
+rem for example:
+rem     MM_API_KEY=sk-...
+rem     MAIAGENT_API_KEY=...
+rem Leave empty if the file is just the bare key on its first line.
+set "UPSTREAM_API_KEY_NAME="
+
 rem --- Model names ------------------------------------------------------------
 rem Optional. Maps the deployment name you type in Right PDF onto the real
 rem model id. Leave blank and whatever you type is sent through unchanged, so
